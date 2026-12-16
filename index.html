@@ -1153,6 +1153,16 @@ function puedeVerBodega(nombreBodega){
   return tieneAccesoABodega(s, nombreBodega);
 }
 
+// Si el admin le asignó "Destinatarios de Telegram permitidos" a la sesión
+// actual, devuelve esa lista de chat_id (para que sus envíos manuales solo
+// lleguen ahí). Si no tiene ninguno asignado, devuelve null — así el
+// servidor sigue mandando a todos los suscritos de la bodega, como siempre.
+function destinatariosDeSesion(){
+  const s = getSession();
+  const lista = (s && s.destinatariosPermitidos) || [];
+  return lista.length ? lista : null;
+}
+
 // ---------- Elevación temporal ----------
 // Un desbloqueo puntual: mientras sigues conectado con tu usuario normal
 // (ej. "corporativo", solo lector), puedes meter la clave de OTRO usuario
@@ -1270,7 +1280,7 @@ function mostrarModalLogin(opciones={}){
         const {data, error} = await sb.rpc('validar_usuario', {p_username: usuario, p_password: clave});
         if(error) throw error;
         if(!data){ setStatus('loginStatus','Usuario o clave incorrectos.','err'); ingresarBtn.disabled = false; return; }
-        const sesion = {username:data.username, password:clave, esAdmin:data.esAdmin, bodegasPermitidas:data.bodegasPermitidas||[], puedeCrearBodegas:data.puedeCrearBodegas, soloComentario:data.soloComentario, soloLectura:data.soloLectura, puedeCargarExcel:data.puedeCargarExcel, accesoBuscar:data.accesoBuscar, accesoAlertas:data.accesoAlertas, accesoGraficos:data.accesoGraficos, accesoPedidos:data.accesoPedidos, accesoResumen:data.accesoResumen, minutosInactividad:data.minutosInactividad, sinCierreInactividad:data.sinCierreInactividad};
+        const sesion = {username:data.username, password:clave, esAdmin:data.esAdmin, bodegasPermitidas:data.bodegasPermitidas||[], puedeCrearBodegas:data.puedeCrearBodegas, soloComentario:data.soloComentario, soloLectura:data.soloLectura, puedeCargarExcel:data.puedeCargarExcel, accesoBuscar:data.accesoBuscar, accesoAlertas:data.accesoAlertas, accesoGraficos:data.accesoGraficos, accesoPedidos:data.accesoPedidos, accesoResumen:data.accesoResumen, minutosInactividad:data.minutosInactividad, sinCierreInactividad:data.sinCierreInactividad, destinatariosPermitidos:data.destinatariosPermitidos||[]};
         if(esElevacion){
           elevacionTemporal = sesion; // NO se guarda en sessionStorage/localStorage, solo en memoria y por un rato
         } else {
@@ -2213,7 +2223,8 @@ document.getElementById('solicitudBtn').addEventListener('click', async ()=>{
   btn.disabled = true;
   try{
     const {error} = await sb.rpc('enviar_solicitud_pedido', {
-      p_bodega: currentStockBodega, p_solicitante: nombre || null, p_texto: texto
+      p_bodega: currentStockBodega, p_solicitante: nombre || null, p_texto: texto,
+      p_destinatarios_permitidos: destinatariosDeSesion()
     });
     if(error) throw error;
     document.getElementById('solicitudTexto').value = '';
@@ -2644,7 +2655,11 @@ async function renderUsuariosAdmin(){
   try{
     const {data, error} = await sb.rpc('listar_usuarios_admin', {p_username: s.username, p_password: s.password});
     if(error) throw error;
-    usuariosApp = (data || []).map(u=>({...u, clave: ''}));
+    // _destRestringir es solo de la interfaz (no se guarda tal cual): dice si
+    // el panel de "Destinatarios permitidos" de este usuario está en modo
+    // "elegir puntualmente" (true) o "sin restricción" (false). Arranca según
+    // lo que ya tenía guardado, para no perder una restricción existente.
+    usuariosApp = (data || []).map(u=>({...u, clave: '', _destRestringir: !!(u.destinatariosPermitidos||[]).length}));
   }catch(e){
     box.innerHTML = `<span class="note" style="color:var(--red);">Error: ${escapeHtml(e.message)}</span>`;
     return;
@@ -2663,6 +2678,19 @@ function dibujarUsuariosAdmin(){
           ${(u.bodegasPermitidas||[]).includes(b.nombre)?'checked':''} ${(u.esAdmin||todasMarcado)?'disabled':''}> ${escapeHtml(b.nombre)}
       </label>
     `).join('');
+
+    // Destinatarios de Telegram a los que este usuario puede mandar SUS
+    // reportes/solicitudes manuales. "Sin restricción" (por defecto) = le
+    // llega a todos los suscritos de la bodega, igual que siempre. Si se
+    // desmarca, elige puntualmente a cuáles destinatarios ya agregados
+    // puede mandarle sus propios envíos.
+    const sinRestriccionDestinatarios = !u._destRestringir;
+    const destinatariosCheckboxes = recipients.map(r=>`
+      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-mut);cursor:pointer;">
+        <input type="checkbox" class="u-destinatario-chk" value="${escapeHtml(r.chatId)}" data-uid="${u.id}"
+          ${(u.destinatariosPermitidos||[]).includes(r.chatId)?'checked':''} ${(u.esAdmin||sinRestriccionDestinatarios)?'disabled':''}> ${escapeHtml(r.nombre||r.chatId)}
+      </label>
+    `).join('') || '<span class="note" style="margin:0;">No has agregado destinatarios todavía (pestaña Alertas → Destinatarios).</span>';
 
     return `
       <div style="border:1px solid var(--line);border-radius:var(--radius);padding:14px;margin-bottom:12px;">
@@ -2693,6 +2721,12 @@ function dibujarUsuariosAdmin(){
             <input type="checkbox" class="u-todas-chk" data-uid="${u.id}" ${todasMarcado?'checked':''} ${disabledSiAdmin}> Todas las bodegas (incluidas las que cree después)
           </label>
           <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">${bodegasCheckboxes}</div>
+
+          <label style="display:block;font-size:11.5px;color:var(--text-mut);margin-bottom:6px;">Destinatarios de Telegram permitidos (a dónde puede mandar SUS reportes/solicitudes)</label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text);cursor:pointer;margin-bottom:6px;">
+            <input type="checkbox" class="u-sin-restriccion-destinatarios-chk" data-uid="${u.id}" ${sinRestriccionDestinatarios?'checked':''} ${disabledSiAdmin}> Sin restricción (le llega a todos los suscritos de la bodega, como hoy)
+          </label>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">${destinatariosCheckboxes}</div>
 
           <label style="display:block;font-size:11.5px;color:var(--text-mut);margin-bottom:6px;">Acceso a paneles y permisos</label>
           <div style="display:flex;flex-wrap:wrap;gap:12px 18px;">
@@ -2770,6 +2804,29 @@ function dibujarUsuariosAdmin(){
     });
   });
 
+  box.querySelectorAll('.u-sin-restriccion-destinatarios-chk').forEach(chk=>{
+    chk.addEventListener('change', (e)=>{
+      const u = usuariosApp.find(x=>x.id===e.target.dataset.uid);
+      if(!u) return;
+      // Marcado = sin restricción. No se borran las selecciones puntuales de
+      // memoria (por si lo desmarca de nuevo), pero al guardar se ignoran
+      // mientras "sin restricción" esté activo (ver más abajo, al guardar).
+      u._destRestringir = !e.target.checked;
+      dibujarUsuariosAdmin(); // refresca para des/habilitar las casillas de destinatarios puntuales
+    });
+  });
+
+  box.querySelectorAll('.u-destinatario-chk').forEach(chk=>{
+    chk.addEventListener('change', (e)=>{
+      const u = usuariosApp.find(x=>x.id===e.target.dataset.uid);
+      if(!u) return;
+      const chatId = e.target.value;
+      const set = new Set(u.destinatariosPermitidos||[]);
+      if(e.target.checked) set.add(chatId); else set.delete(chatId);
+      u.destinatariosPermitidos = Array.from(set);
+    });
+  });
+
   box.querySelectorAll('[data-guardar-usuario]').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
       const u = usuariosApp.find(x=>x.id===btn.dataset.guardarUsuario);
@@ -2787,7 +2844,10 @@ function dibujarUsuariosAdmin(){
           p_acceso_buscar: !!u.accesoBuscar, p_acceso_alertas: !!u.accesoAlertas, p_acceso_graficos: !!u.accesoGraficos,
           p_acceso_pedidos: !!u.accesoPedidos, p_acceso_resumen: !!u.accesoResumen,
           p_minutos_inactividad: u.minutosInactividad || null,
-          p_sin_cierre_inactividad: !!u.sinCierreInactividad
+          p_sin_cierre_inactividad: !!u.sinCierreInactividad,
+          // "Sin restricción" activo = se manda vacío sin importar qué había
+          // quedado marcado en memoria de una selección anterior.
+          p_destinatarios_permitidos: u._destRestringir ? (u.destinatariosPermitidos||[]) : []
         });
         if(error) throw error;
         setStatus('usuariosStatus', `Usuario "${u.username}" guardado.`, 'ok');
@@ -2817,7 +2877,7 @@ function dibujarUsuariosAdmin(){
 }
 
 document.getElementById('addUsuarioBtn').addEventListener('click', ()=>{
-  usuariosApp.push({id:null, username:'', clave:'', esAdmin:false, bodegasPermitidas:[], puedeCrearBodegas:false, soloComentario:false, soloLectura:false, puedeCargarExcel:false, accesoBuscar:false, accesoAlertas:false, accesoGraficos:false, accesoPedidos:false, accesoResumen:false, minutosInactividad:null, sinCierreInactividad:false});
+  usuariosApp.push({id:null, username:'', clave:'', esAdmin:false, bodegasPermitidas:[], puedeCrearBodegas:false, soloComentario:false, soloLectura:false, puedeCargarExcel:false, accesoBuscar:false, accesoAlertas:false, accesoGraficos:false, accesoPedidos:false, accesoResumen:false, minutosInactividad:null, sinCierreInactividad:false, destinatariosPermitidos:[], _destRestringir:false});
   dibujarUsuariosAdmin();
   setStatus('usuariosStatus', 'Escribe el usuario, ponle una clave, marca sus bodegas permitidas, y dale "<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8M7 3v5h6"/></svg> Guardar".', 'ok');
 });
@@ -3304,10 +3364,16 @@ async function enviarReporte(fn){
   // Antes de enviar, avisa si en realidad no le va a llegar a nadie (para
   // no decir "enviado" cuando en el fondo no hay ningún destinatario
   // suscrito a esa bodega y el mensaje se pierde en el aire).
+  const destinatariosSesion = destinatariosDeSesion();
   if(bodegaElegida){
-    const tieneDestinatario = recipients.some(r=>(r.grupos||[]).includes(bodegaElegida) || (r.grupos||[]).includes('*'));
+    const tieneDestinatario = recipients.some(r=>
+      ((r.grupos||[]).includes(bodegaElegida) || (r.grupos||[]).includes('*'))
+      && (!destinatariosSesion || destinatariosSesion.includes(r.chatId))
+    );
     if(!tieneDestinatario){
-      setStatus('alertStatus', `Nadie está suscrito a "${bodegaElegida}" todavía — el mensaje no le llegaría a nadie. Ve a "Destinatarios" y marca esa bodega en el grupo de alguien primero.`, 'err');
+      setStatus('alertStatus', destinatariosSesion
+        ? `Ninguno de los destinatarios que tienes permitidos está suscrito a "${bodegaElegida}" — el mensaje no le llegaría a nadie.`
+        : `Nadie está suscrito a "${bodegaElegida}" todavía — el mensaje no le llegaría a nadie. Ve a "Destinatarios" y marca esa bodega en el grupo de alguien primero.`, 'err');
       return;
     }
   } else if(!recipients.length){
@@ -3317,7 +3383,7 @@ async function enviarReporte(fn){
 
   setStatus('alertStatus', 'Enviando...', '');
   try{
-    const {error} = await sb.rpc(fn, {grupo_filtro: bodegaElegida});
+    const {error} = await sb.rpc(fn, {grupo_filtro: bodegaElegida, p_destinatarios_permitidos: destinatariosSesion});
     if(error) throw error;
     setStatus('alertStatus', 'Reporte enviado a Telegram.', 'ok');
   }catch(e){
@@ -3556,7 +3622,7 @@ document.getElementById('troncalBulkAddBtn').addEventListener('click', async ()=
 document.getElementById('sendTroncalLogBtn').addEventListener('click', async ()=>{
   setStatus('troncalAlertStatus', 'Enviando...', '');
   try{
-    const {error} = await sb.rpc('enviar_reporte_troncal', {bodega_filtro: currentLogBodega});
+    const {error} = await sb.rpc('enviar_reporte_troncal', {bodega_filtro: currentLogBodega, p_destinatarios_permitidos: destinatariosDeSesion()});
     if(error) throw error;
     setStatus('troncalAlertStatus', 'Registro enviado a Telegram.', 'ok');
   }catch(e){
@@ -4472,8 +4538,11 @@ document.getElementById('generarRespaldoBtn').addEventListener('click', async ()
     // Usuarios (SIN claves, por seguridad)
     const s = getSession();
     const {data: usuariosData} = await sb.rpc('listar_usuarios_admin', {p_username:s.username, p_password:s.password});
-    hoja('Usuarios', ['Usuario','Admin','Bodegas permitidas','Crea bodegas','Solo comentar','Solo lectura','Carga Excel','Buscar','Alertas','Gráficos'],
-      (usuariosData||[]).map(u=>[u.username, u.esAdmin?'Sí':'No', (u.bodegasPermitidas||[]).includes('*')?'Todas':(u.bodegasPermitidas||[]).join(', '), u.puedeCrearBodegas?'Sí':'No', u.soloComentario?'Sí':'No', u.soloLectura?'Sí':'No', u.puedeCargarExcel?'Sí':'No', u.accesoBuscar?'Sí':'No', u.accesoAlertas?'Sí':'No', u.accesoGraficos?'Sí':'No']));
+    hoja('Usuarios', ['Usuario','Admin','Bodegas permitidas','Crea bodegas','Solo comentar','Solo lectura','Carga Excel','Buscar','Alertas','Gráficos','Destinatarios Telegram permitidos'],
+      (usuariosData||[]).map(u=>[u.username, u.esAdmin?'Sí':'No', (u.bodegasPermitidas||[]).includes('*')?'Todas':(u.bodegasPermitidas||[]).join(', '), u.puedeCrearBodegas?'Sí':'No', u.soloComentario?'Sí':'No', u.soloLectura?'Sí':'No', u.puedeCargarExcel?'Sí':'No', u.accesoBuscar?'Sí':'No', u.accesoAlertas?'Sí':'No', u.accesoGraficos?'Sí':'No',
+        (u.destinatariosPermitidos||[]).length
+          ? u.destinatariosPermitidos.map(cid=>{ const r = recipients.find(x=>x.chatId===cid); return r ? r.nombre : cid; }).join(', ')
+          : 'Sin restricción']));
 
     const buffer = await wb.xlsx.writeBuffer();
     const blob = new Blob([buffer], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
